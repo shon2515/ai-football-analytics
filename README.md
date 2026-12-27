@@ -1,47 +1,79 @@
-# Football player tracking and tactical mapping
+# Football tracking from a moving camera
 
-A 20-second broadcast clip becomes an annotated replay, a 2D pitch map and a set of track-level movement estimates. This Python project combines YOLO11s, ByteTrack, OpenCV and NumPy. It runs locally without a web server.
+I built a Python pipeline that turns a single broadcast angle into an **annotated replay, a tactical map and an Excel report**. The demo follows players through a 20-second attack and estimates how far they move as the camera pans.
 
-![Estimated positions in the 20-second clip, with both teams on a shared colour scale](examples/teams.png)
+![Synchronized comparison of the input clip and the same play with team markers, track IDs, movement estimates and a tactical map](examples/replay.gif)
 
-The red and blue maps use the same scale. Warmer colours indicate more observations from visible tracks. Dark areas can also reflect the broadcast camera's limited view.
+**Full 20-second clips** · [Processed replay ↗](examples/Football_After.mp4?raw=true) · [Input clip ↗](examples/Football_Before.mp4?raw=true) · [Excel report ↓](Football_Report.xlsx?raw=true)
 
-## What the demo measured
+| 600 frames | 10,910 positions | 38 tracks | 606 intervals |
+| --- | --- | --- | --- |
+| 30 fps at 1312 × 738 | Foot locations mapped onto the pitch | With speed estimates | Half a second each, across tracks |
 
-| Signal | Result | Interpretation |
-| --- | ---: | --- |
-| Video | 600 frames at 30 fps | 1312 × 738 pixels |
-| Tracking IDs | 82 initial → 47 after filtering and association | The same person can appear under multiple IDs. IDs may also merge. |
-| Observations | 10,910 | 4,492 red, 5,713 blue, 705 unclassified |
-| Motion estimates | 606 half-second intervals over 38 tracks | 9 IDs had no eligible measurements |
-| Short tracks | 14 | Less than two seconds of observations |
-| Ball locations | 323 candidates + 20 interpolated | 257 frames left blank |
+## What changes when the camera moves?
 
-These are coverage counts. There are no ground-truth accuracy or identity-switch scores for this clip.
+A stationary player can move across the image during a camera pan. To separate those effects, I masked the players, tracked field features with **Lucas–Kanade optical flow** and mapped each frame back to the opening view. I then used the penalty-area markings to convert pixel displacement into metres.
 
-### Inspect the outputs
+The replay shows team colours and track IDs at the players’ feet. When the players crowd together, the renderer hides movement labels that would overlap. The mini-map gives a second view of the same play.
 
-- [Track-level statistics](examples/track_report.csv) include the observed team colours, measured duration, speed and distance.
-- [Track durations](examples/summary.csv) flag short tracks. [Interval data](examples/speed.csv) show how estimates change over time.
-- [Excel report](Football_Report.xlsx) contains the overview, charts and per-track estimates. The workbook also serves as a template for the optional Windows refresh script.
+## One track, from video to spreadsheet
 
-## How it works
+**Track 12** appeared in all 600 frames. Its estimated speed fell below 1 km/h near the five-second mark and reached 19.18 km/h in the final measured interval. The 39 accepted intervals cover 19.5 seconds.
 
-1. **Detection and tracking.** The first pass uses pretrained YOLO11s person and sports-ball classes with ByteTrack. It votes over HSV shirt colours to assign red, blue or unknown. Referees and goalkeepers have no dedicated model class.
-2. **Track association.** The second pass removes tracks with fewer than four observations and links nearby tracks using time, kit colour and median scene motion. This reduces fragmentation but can introduce incorrect associations.
-3. **Ball review.** The demo uses 40 manually selected search locations in `guide.csv` at 656 × 369 resolution. OpenCV scores bright objects in the search area and checks nearby frames. Short gaps of up to five frames can be interpolated. Estimated control was unknown in 511 of 600 frames, so the portfolio replay omits possession percentages.
-4. **Motion and geometry.** Sparse Lucas–Kanade optical flow follows field features outside masked player regions. A robust partial affine transform estimates motion between frames. The inverse transforms map foot positions back to the initial view. Four box corners define the initial homography.
-5. **Speed and distance.** The median foot position of the first and last five samples in a 20-frame window gives a displacement across 0.5 seconds. The window advances by 15 frames. The filter rejects speeds above 40 km/h. Distance sums accepted displacements for each track. The last cumulative distance is the track total.
-6. **Presentation.** The replay displays team markers, tracking IDs, ball candidates and recent estimates where space permits. The estimated tactical map assumes a 105 × 68 m pitch. The heatmaps accumulate observation time on a half-metre grid.
+![Track 12 estimated speed over time, with 35.21 metres of movement, 6.50 km/h mean speed and 19.18 km/h peak speed](examples/track-12.png)
 
-## Run locally
+[Inspect the 0.5-second samples](examples/speed.csv) · [Compare all track summaries](examples/track_report.csv)
 
-The repository excludes broadcast footage and model weights. The supplied calibration and search guide belong to the exact 20-second demo clip. Use footage you have permission to use. Reproducing the same measurements requires the same input and detection results.
+The distance column is cumulative. For Track 12, the last value is **35.21 m**. Adding the rows would count earlier movement more than once.
 
-On Windows with Python 3.12, open PowerShell in the repository folder. Create the input folder and place your clip at `input/football.mp4`.
+## Where the teams appeared
+
+![Red and blue team observation heatmaps on the same scale](examples/teams.png)
+
+The blue tracks cluster near the right penalty area. The red tracks spread across a wider area in front of it. Both maps use the same colour scale. Warm areas indicate more time on camera. Dark areas may have been outside the shot.
+
+| Red kit | Blue kit | Unclassified |
+| ---: | ---: | ---: |
+| 4,492 observations | 5,713 observations | 705 observations |
+
+## What I measured and what remains uncertain
+
+- **Tracking continuity.** Filtering and reassociation reduced 82 initial IDs to 47. One person can receive multiple IDs, and nearby tracks can merge. [Fourteen tracks](examples/summary.csv) lasted under two seconds. Nine had no eligible speed measurement.
+- **Ball visibility.** The assisted search produced 323 image candidates and 20 interpolated positions. I left 257 frames unmarked. Ball control was unknown in 511 of 600 frames, so I omitted possession percentages from the replay.
+- **Measurement quality.** These figures describe coverage. The clip has no ground-truth labels for identity switches, speed or distance. Camera drift and foot placement can affect the estimates.
+
+## Code guide
+
+| Task | Implementation | Output |
+| --- | --- | --- |
+| Detect people and ball candidates | [main.py](main.py) · pretrained YOLO11s, ByteTrack, HSV shirt colours | Initial tracks and replay |
+| Reconnect short tracks and review ball locations | [phase2.py](phase2.py) · NumPy and OpenCV | Revised IDs and ball candidates |
+| Estimate camera motion and player movement | [camera.py](camera.py) · [speed.py](speed.py) | Frame transforms and movement samples |
+| Draw overlays and map positions | [render.py](render.py) · [minimap.py](minimap.py) | Annotated MP4 with a 2D pitch |
+| Summarise results | [heatmap.py](heatmap.py) · [report.py](report.py) | Heatmaps, CSV tables and Excel workbook |
+
+<details>
+<summary><strong>Technical notes and calibration assumptions</strong></summary>
+
+- The first pass uses the person and sports-ball classes. Referees and goalkeepers have no separate model class. Shirt-colour votes assign red, blue or unknown.
+- The second pass removes tracks with fewer than four observations. It links nearby tracks using elapsed time, colour and median scene motion.
+- Ball search uses 40 manually selected locations in [guide.csv](guide.csv) at 656 × 369. The algorithm checks bright candidates in nearby frames and interpolates gaps of up to five frames.
+- A robust partial affine transform estimates camera motion. Four corners of the penalty and goal areas define the initial homography. The tactical map assumes a 105 × 68 m pitch.
+- For each 20-frame window, the code compares median foot positions from the first and last five frames. Their centres are 15 frames apart. It advances by 15 frames and rejects estimates over 40 km/h.
+- Heatmaps accumulate observed time on a half-metre grid. Individual maps use their own peak, while the team maps share a scale.
+
+</details>
+
+<details>
+<summary><strong>Run the demo locally · Windows / Python 3.12</strong></summary>
+
+Download the [input clip](examples/Football_Before.mp4?raw=true) if you have permission to use it. Save it as `input/football.mp4` in the project folder. If you cloned the repository, the commands below copy the bundled input for you. Run them in PowerShell from the repository root.
 
 ```powershell
-mkdir input
+New-Item -ItemType Directory -Force input
+if (!(Test-Path input/football.mp4)) {
+    Copy-Item examples/Football_Before.mp4 input/football.mp4
+}
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
@@ -56,12 +88,15 @@ python minimap.py
 python heatmap.py
 ```
 
-The first inference downloads YOLO weights. Open `output/tactical.mp4` for the final replay and `output/heatmaps/` for the maps. The local replay uses MP4V. The portfolio copy was transcoded to H.264 for browser playback.
+The first inference downloads the model weights. The test covers three seconds. The full run writes the replay to `output/tactical.mp4` and the maps to `output/heatmaps/`. Local output uses MP4V. The linked replay uses H.264.
 
-Optional report refresh for the original 47-track demo requires desktop Excel on Windows. Close the workbook, install `pywin32`, then run `python report.py`. The script writes a CSV before the optional Excel step.
+For the optional workbook refresh, close Excel, install `pywin32` and run `python report.py`. CSV export runs first. Refreshing the workbook requires Windows desktop Excel and the original 47-track, 600-frame layout.
 
-## Adapting the project
+</details>
 
-For a different clip, update the source dimensions and duration checks in `phase2.py`, the ball search guide, kit thresholds, camera masks, frame-rate assumptions and pitch reference points in `speed.py`, `minimap.py` and `heatmap.py`. Adjust the report template for the new number of tracks. Validate the geometry on independent pitch markings throughout the clip.
+<details>
+<summary><strong>Use a different match clip</strong></summary>
 
-Camera drift, lens effects, occlusions, feet localisation and identity changes can affect the estimates. Full-match analysis and validated athlete performance measurement are outside the scope of this demonstration.
+The search guide and calibration are specific to this shot. Update the frame size and duration checks in `phase2.py`, shirt thresholds, ball search guide, camera masks, frame rate and pitch reference points. Adjust the report template for the new track count. Validate the projected positions against independent markings throughout the clip before relying on movement estimates.
+
+</details>
