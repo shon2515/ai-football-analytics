@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+output/
+input/
+*.mp4
+*.pt
+*.avi
+*.mov
+*.pyc
+.vscode/
+~$*
